@@ -4,11 +4,9 @@ An Elm client for Offworld: snapshot and JSON Patch synchronization over WebSock
 
 ## Protocol
 
-Each connection starts with a complete JSON snapshot in a text message. Every subsequent text message contains an RFC 6902 JSON Patch array, applied in order to the current document. A message contains one complete JSON value, regardless of WebSocket frame fragmentation.
+Each connection starts with a complete JSON snapshot in a text message. Every subsequent text message contains an RFC 6902 JSON Patch array, applied in order to the current document. The snapshot can be any JSON value.
 
-There are no sequence numbers, revisions, acknowledgements, or resume tokens. Every new connection starts with a fresh snapshot. The snapshot can be any JSON value; its position in the stream distinguishes it from a patch.
-
-The server must coordinate the snapshot with subsequent patches so no updates are missed. If it cannot deliver every patch, it closes the connection rather than skipping one. The client discards its replica on disconnection, malformed data, patch failure, or application decoding failure and reconnects.
+The server delivers a continuous sequence of updates from the snapshot onward, closing the connection if an update would be lost. The client discards its replica on disconnection, malformed data, patch failure, or application decoding failure and reconnects for a fresh snapshot.
 
 ## Applying messages
 
@@ -37,4 +35,4 @@ Keep the returned replica for subsequent batches. Start again with `Offworld.emp
 
 Initialize with `init commandPort url`, pass messages through `update commandPort decoder`, and include `subscriptions eventPort model` in your subscriptions. Read the current value with `Offworld.model model.replica`.
 
-Pending messages flush on animation frames, with a 250 ms timer fallback. A backlog exceeding 128 messages or 1,048,576 characters triggers reconnection. Authentication, server publication cadence, and application schemas are outside the protocol.
+Pending messages flush on animation frames, with a 250 ms timer fallback. A backlog exceeding 128 messages or 1,048,576 characters triggers reconnection.
