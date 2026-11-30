@@ -68,9 +68,10 @@ subscriptions eventPort model =
         ]
 
 
-{-| Handle transport events and validate completed batches with the supplied
-decoder. Malformed messages, invalid models, and backlogs exceeding 128 messages
-or 1,048,576 characters mark the replica stale and trigger reconnection.
+{-| Handle transport events and validate completed batches with the supplied decoder.
+
+Failures mark the replica stale and trigger reconnection.
+
 -}
 update : Ws.CommandPort Msg -> D.Decoder a -> Msg -> Model a -> ( Model a, Cmd Msg )
 update commandPort decoder message model =
