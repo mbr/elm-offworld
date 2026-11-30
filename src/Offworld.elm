@@ -63,9 +63,7 @@ raw replica =
             Just value
 
 
-{-| Apply an ordered batch of complete text messages. The first message of a new
-replica is a snapshot; all subsequent messages are patches. Decode the application
-model only after the last patch. An empty batch leaves the replica unchanged.
+{-| Apply an ordered batch of complete text messages.
 
 On failure, discard the replica and reconnect for a fresh snapshot.
 
