@@ -17,9 +17,7 @@ import WebsocketSimple as Ws
 import WebsocketSimple.Connection as Connection
 
 
-{-| Connection state and the latest replica. `status` and `error` describe the
-connection for display. `pending`, `count`, and `characters` track queued messages;
-`epoch` rejects obsolete local callbacks and is never sent over the wire.
+{-| Connection state and the latest replica.
 -}
 type alias Model a =
     { connection : Connection.Model
