@@ -28,7 +28,3 @@ result =
 ```
 
 Keep the returned replica for subsequent batches. Call `Offworld.invalidate` on failure or reconnection to require a fresh snapshot while retaining the last validated data. `Offworld.model` and `Offworld.raw` continue returning that data; use `Offworld.isStale` to decide how to display it.
-
-## Managed connections
-
-`Offworld.Connection` handles reconnection and bounded batching using `mbr/elm-wss`. Supply the command and event ports connected to that package's JavaScript runtime.

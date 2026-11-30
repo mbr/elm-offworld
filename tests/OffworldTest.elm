@@ -39,6 +39,32 @@ tests =
                         )
                     |> Expect.equal (Ok { model = Just 3, raw = Just """{"hidden":4,"n":3}""", stale = True })
             )
+        , test "a stale replica becomes current from a fresh snapshot and its patches"
+            (\_ ->
+                Replica.applyBatch D.int [ "1" ] Replica.empty
+                    |> Result.map Replica.invalidate
+                    |> Result.andThen
+                        (Replica.applyBatch D.int
+                            [ "7", """[{"op":"replace","path":"","value":8}]""" ]
+                        )
+                    |> Result.map (\replica -> ( Replica.model replica, Replica.isStale replica ))
+                    |> Expect.equal (Ok ( Just 8, False ))
+            )
+        , test "failures distinguish message decoding, patch application, and model decoding"
+            (\_ ->
+                case
+                    [ "{"
+                    , """[{"op":"remove","path":"/missing"}]"""
+                    , """[{"op":"replace","path":"","value":"invalid schema"}]"""
+                    ]
+                        |> List.map (\message -> Replica.applyBatch D.int [ "0", message ] Replica.empty)
+                of
+                    [ Err (Replica.InvalidJson _), Err (Replica.InvalidPatch _), Err (Replica.InvalidModel _) ] ->
+                        Expect.pass
+
+                    _ ->
+                        Expect.fail "Expected JSON, patch, and model errors respectively"
+            )
         , test "an array snapshot is distinguished from patches by message position"
             (\_ ->
                 Replica.applyBatch (D.list D.int)
