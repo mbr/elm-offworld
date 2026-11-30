@@ -32,7 +32,3 @@ Keep the returned replica for subsequent batches. Start again with `Offworld.emp
 ## Managed connections
 
 `Offworld.Connection` handles reconnection and bounded batching using `mbr/elm-wss`. Supply the command and event ports connected to that package's JavaScript runtime.
-
-Initialize with `init commandPort url`, pass messages through `update commandPort decoder`, and include `subscriptions eventPort model` in your subscriptions. Read the current value with `Offworld.model model.replica`.
-
-Pending messages flush on animation frames, with a 250 ms timer fallback. A backlog exceeding 128 messages or 1,048,576 characters triggers reconnection.
