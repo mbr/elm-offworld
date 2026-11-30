@@ -1,12 +1,12 @@
 module Offworld exposing
-    ( Replica, empty, withWaitForFlush, applyBatch, hasPending, flush, invalidate, isStale, model, raw
+    ( Replica, empty, withWaitForFlush, withMaxMessages, withMaxCharacters, applyBatch, hasPending, flush, invalidate, isStale, model, raw
     , Error(..), errorToString
     )
 
 {-| Snapshot and patch replication with a typed view of the current document.
 Apply messages in order and decode the final document once per batch.
 
-@docs Replica, empty, withWaitForFlush, applyBatch, hasPending, flush, invalidate, isStale, model, raw
+@docs Replica, empty, withWaitForFlush, withMaxMessages, withMaxCharacters, applyBatch, hasPending, flush, invalidate, isStale, model, raw
 @docs Error, errorToString
 
 -}
@@ -22,6 +22,10 @@ type Replica a
         { state : State a
         , waitForFlush : Bool
         , pending : List String
+        , count : Int
+        , characters : Int
+        , maxMessages : Maybe Int
+        , maxCharacters : Maybe Int
         }
 
 
@@ -46,7 +50,7 @@ type Error
 -}
 empty : Replica a
 empty =
-    Replica { state = AwaitingSnapshot, waitForFlush = False, pending = [] }
+    Replica { state = AwaitingSnapshot, waitForFlush = False, pending = [], count = 0, characters = 0, maxMessages = Nothing, maxCharacters = Nothing }
 
 
 {-| Queue messages until flushed. Disabling this makes the next batch apply all
@@ -55,6 +59,22 @@ pending messages immediately.
 withWaitForFlush : Bool -> Replica a -> Replica a
 withWaitForFlush enabled (Replica replica) =
     Replica { replica | waitForFlush = enabled }
+
+
+{-| Flush when the queued message count reaches this threshold, clamped to at
+least one. No count threshold is configured by default.
+-}
+withMaxMessages : Int -> Replica a -> Replica a
+withMaxMessages count (Replica replica) =
+    Replica { replica | maxMessages = Just (max 1 count) }
+
+
+{-| Flush when queued text reaches this many characters, clamped to at least one.
+No size threshold is configured by default. Incoming batches are kept together.
+-}
+withMaxCharacters : Int -> Replica a -> Replica a
+withMaxCharacters characters (Replica replica) =
+    Replica { replica | maxCharacters = Just (max 1 characters) }
 
 
 {-| Whether messages are waiting to be applied.
@@ -71,6 +91,8 @@ invalidate (Replica replica) =
     Replica
         { replica
             | pending = []
+            , count = 0
+            , characters = 0
             , state =
                 case replica.state of
                     Current document value ->
@@ -133,13 +155,17 @@ applyBatch : D.Decoder a -> List String -> Replica a -> Result Error (Replica a)
 applyBatch decoder frames (Replica replica) =
     let
         queued =
-            Replica { replica | pending = List.foldl (::) replica.pending frames }
+            { replica
+                | pending = List.foldl (::) replica.pending frames
+                , count = replica.count + List.length frames
+                , characters = replica.characters + List.sum (List.map String.length frames)
+            }
     in
-    if replica.waitForFlush then
-        Ok queued
+    if not replica.waitForFlush || reached queued.maxMessages queued.count || reached queued.maxCharacters queued.characters then
+        flush decoder (Replica queued)
 
     else
-        flush decoder queued
+        Ok (Replica queued)
 
 
 {-| Apply all pending messages and decode their final application model.
@@ -147,7 +173,19 @@ applyBatch decoder frames (Replica replica) =
 flush : D.Decoder a -> Replica a -> Result Error (Replica a)
 flush decoder (Replica replica) =
     applyFrames decoder (List.reverse replica.pending) replica.state
-        |> Result.map (\state -> Replica { replica | state = state, pending = [] })
+        |> Result.map (\state -> Replica { replica | state = state, pending = [], count = 0, characters = 0 })
+
+
+{-| Whether a configured queue threshold has been reached.
+-}
+reached : Maybe Int -> Int -> Bool
+reached threshold value =
+    case threshold of
+        Just limit ->
+            value >= limit
+
+        Nothing ->
+            False
 
 
 {-| Interpret messages according to the stream's snapshot boundary.

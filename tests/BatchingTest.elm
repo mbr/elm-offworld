@@ -32,6 +32,37 @@ tests =
                         )
                     |> Expect.equal (Ok ( ( Nothing, True ), ( Just 3, False ) ))
             )
+        , describe "automatic flush thresholds"
+            (List.map
+                (\( name, configure ) ->
+                    test name
+                        (\_ ->
+                            Replica.empty
+                                |> Replica.withWaitForFlush True
+                                |> configure
+                                |> Replica.applyBatch D.int [ "1" ]
+                                |> Result.andThen
+                                    (\before ->
+                                        Replica.applyBatch D.int [ "[]" ] before
+                                            |> Result.andThen
+                                                (\atLimit ->
+                                                    Replica.applyBatch D.int [ "[]" ] atLimit
+                                                        |> Result.map
+                                                            (\after ->
+                                                                ( Replica.model before
+                                                                , ( Replica.model atLimit, Replica.hasPending atLimit )
+                                                                , Replica.hasPending after
+                                                                )
+                                                            )
+                                                )
+                                    )
+                                |> Expect.equal (Ok ( Nothing, ( Just 1, False ), True ))
+                        )
+                )
+                [ ( "message count", Replica.withMaxMessages 2 )
+                , ( "character count", Replica.withMaxCharacters 3 )
+                ]
+            )
         , test "invalidation abandons pending messages and preserves batching configuration"
             (\_ ->
                 Replica.applyBatch D.int [ "1" ] Replica.empty
