@@ -1,12 +1,12 @@
 module Offworld exposing
-    ( Replica, empty, applyBatch, invalidate, isStale, model, raw
+    ( Replica, empty, withWaitForFlush, applyBatch, hasPending, flush, invalidate, isStale, model, raw
     , Error(..), errorToString
     )
 
 {-| Snapshot and patch replication with a typed view of the current document.
 Apply messages in order and decode the final document once per batch.
 
-@docs Replica, empty, applyBatch, invalidate, isStale, model, raw
+@docs Replica, empty, withWaitForFlush, applyBatch, hasPending, flush, invalidate, isStale, model, raw
 @docs Error, errorToString
 
 -}
@@ -15,9 +15,19 @@ import Json.Decode as D
 import JsonPatch
 
 
-{-| A replica awaiting its first snapshot, holding current data, or retaining stale data.
+{-| A replica with its batching configuration and pending messages.
 -}
 type Replica a
+    = Replica
+        { state : State a
+        , waitForFlush : Bool
+        , pending : List String
+        }
+
+
+{-| The last validated document and its synchronization state.
+-}
+type State a
     = AwaitingSnapshot
     | Current D.Value a
     | Stale D.Value a
@@ -32,30 +42,50 @@ type Error
     | InvalidModel D.Error
 
 
-{-| Start a new stream, whose first frame must be a full snapshot.
+{-| Start a new stream, applying messages immediately by default.
 -}
 empty : Replica a
 empty =
-    AwaitingSnapshot
+    Replica { state = AwaitingSnapshot, waitForFlush = False, pending = [] }
 
 
-{-| Require a fresh snapshot while retaining the last validated document and model.
+{-| Queue messages until flushed. Disabling this makes the next batch apply all
+pending messages immediately.
+-}
+withWaitForFlush : Bool -> Replica a -> Replica a
+withWaitForFlush enabled (Replica replica) =
+    Replica { replica | waitForFlush = enabled }
+
+
+{-| Whether messages are waiting to be applied.
+-}
+hasPending : Replica a -> Bool
+hasPending (Replica replica) =
+    not (List.isEmpty replica.pending)
+
+
+{-| Require a fresh snapshot, clearing pending messages and retaining validated data.
 -}
 invalidate : Replica a -> Replica a
-invalidate replica =
-    case replica of
-        Current document value ->
-            Stale document value
+invalidate (Replica replica) =
+    Replica
+        { replica
+            | pending = []
+            , state =
+                case replica.state of
+                    Current document value ->
+                        Stale document value
 
-        _ ->
-            replica
+                    state ->
+                        state
+        }
 
 
 {-| Whether the retained value belongs to an interrupted stream.
 -}
 isStale : Replica a -> Bool
-isStale replica =
-    case replica of
+isStale (Replica replica) =
+    case replica.state of
         Stale _ _ ->
             True
 
@@ -66,8 +96,8 @@ isStale replica =
 {-| Read the latest validated application model, including stale values.
 -}
 model : Replica a -> Maybe a
-model replica =
-    case replica of
+model (Replica replica) =
+    case replica.state of
         AwaitingSnapshot ->
             Nothing
 
@@ -81,8 +111,8 @@ model replica =
 {-| Read the latest validated JSON, including stale data and unknown fields.
 -}
 raw : Replica a -> Maybe D.Value
-raw replica =
-    case replica of
+raw (Replica replica) =
+    case replica.state of
         AwaitingSnapshot ->
             Nothing
 
@@ -93,21 +123,45 @@ raw replica =
             Just value
 
 
-{-| Apply an ordered batch of complete text messages.
+{-| Accept an ordered batch of complete text messages, applying it immediately
+unless configured to wait for a flush.
 
 On failure or reconnection, invalidate the replica before accepting new messages.
 
 -}
 applyBatch : D.Decoder a -> List String -> Replica a -> Result Error (Replica a)
-applyBatch decoder frames replica =
+applyBatch decoder frames (Replica replica) =
+    let
+        queued =
+            Replica { replica | pending = List.foldl (::) replica.pending frames }
+    in
+    if replica.waitForFlush then
+        Ok queued
+
+    else
+        flush decoder queued
+
+
+{-| Apply all pending messages and decode their final application model.
+-}
+flush : D.Decoder a -> Replica a -> Result Error (Replica a)
+flush decoder (Replica replica) =
+    applyFrames decoder (List.reverse replica.pending) replica.state
+        |> Result.map (\state -> Replica { replica | state = state, pending = [] })
+
+
+{-| Interpret messages according to the stream's snapshot boundary.
+-}
+applyFrames : D.Decoder a -> List String -> State a -> Result Error (State a)
+applyFrames decoder frames state =
     case frames of
         [] ->
-            Ok replica
+            Ok state
 
         first :: rest ->
             let
                 ( baseDocument, patches ) =
-                    case replica of
+                    case state of
                         AwaitingSnapshot ->
                             ( D.decodeString D.value first |> Result.mapError InvalidJson, rest )
 
