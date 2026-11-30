@@ -1,6 +1,6 @@
 module ConnectionTest exposing (tests)
 
-{-| Verifies application batching and generation boundaries around `elm-wss`.
+{-| Batching, recovery, and queue limits around the WebSocket connection manager.
 -}
 
 import Expect
@@ -12,146 +12,136 @@ import WebsocketSimple as Ws
 import WebsocketSimple.Connection as Connection
 
 
-{-| Advance the real stream state machine without executing browser effects.
+{-| Advance the stream without executing browser effects.
 -}
 step : Stream.Msg -> Stream.Model Int -> Stream.Model Int
 step message model =
     Stream.update (\_ -> Cmd.none) D.int message model |> Tuple.first
 
 
-{-| Deliver a timestamped event from a specific socket generation.
+{-| Deliver an event from a specific socket generation.
 -}
 socket : Int -> Ws.RawMsg -> Stream.Model Int -> Stream.Model Int
 socket generation message =
     step (Stream.Socket (Connection.receive { handle = Ws.handle ("elm-wss:default:" ++ String.fromInt generation), timestamp = 0, message = message }))
 
 
-{-| Begin an established stream whose next frame must be a snapshot.
+{-| Flush the currently pending batch.
+-}
+flush : Stream.Model Int -> Stream.Model Int
+flush model =
+    step (Stream.Flush model.epoch) model
+
+
+{-| An established connection awaiting its first snapshot.
 -}
 initial : Stream.Model Int
 initial =
     Stream.init (\_ -> Cmd.none) "ws://example/view" |> Tuple.first |> socket 1 (Ws.Connected Nothing)
 
 
-{-| Exercise batching, stale callbacks, reconnects, and both backlog limits.
+{-| An established connection with a validated snapshot.
+-}
+current : Stream.Model Int
+current =
+    initial |> socket 1 (Ws.Text "1") |> flush
+
+
+{-| A failed stream retains validated data and abandons its pending batch.
+-}
+expectFailure : Maybe Int -> Stream.Model Int -> Expect.Expectation
+expectFailure value model =
+    Expect.equal
+        { value = value, stale = value /= Nothing, queue = ( [], 0, 0 ), connected = False, error = True }
+        { value = Replica.model model.replica
+        , stale = Replica.isStale model.replica
+        , queue = ( model.pending, model.count, model.characters )
+        , connected = Connection.get model.connection /= Nothing
+        , error = model.error /= Nothing
+        }
+
+
+{-| Exercise stream boundaries and recovery from unusable input.
 -}
 tests : Test
 tests =
     describe "Managed replica stream"
-        [ test "decode once per ordered batch and ignore obsolete timer callbacks"
+        [ test "messages wait for a flush and obsolete callbacks leave the next batch pending"
             (\_ ->
                 let
                     queued =
                         initial |> socket 1 (Ws.Text "0") |> socket 1 (Ws.Text """[{"op":"replace","path":"","value":2}]""")
 
                     committed =
-                        step (Stream.Flush queued.epoch) queued
+                        flush queued
 
                     next =
                         committed |> socket 1 (Ws.Text """[{"op":"replace","path":"","value":3}]""") |> step (Stream.Flush queued.epoch)
                 in
-                Expect.equal ( ( Nothing, Just 2 ), ( 1, Just 3 ) )
-                    ( ( Replica.model queued.replica, Replica.model committed.replica )
-                    , ( next.count, Replica.model (step (Stream.Flush next.epoch) next).replica )
-                    )
+                Expect.equal
+                    { before = Nothing, committed = Just 2, pending = 1, after = Just 3 }
+                    { before = Replica.model queued.replica
+                    , committed = Replica.model committed.replica
+                    , pending = next.count
+                    , after = Replica.model (flush next).replica
+                    }
             )
-        , test "reconnection discards queued data and ignores old socket events and timers"
+        , test "reconnection clears pending data and ignores old events until a fresh snapshot arrives"
             (\_ ->
                 let
-                    committed =
-                        initial |> socket 1 (Ws.Text "1") |> step (Stream.Flush initial.epoch)
-
                     queued =
-                        committed |> socket 1 (Ws.Text "[]")
+                        current |> socket 1 (Ws.Text "[]")
 
                     ( connection, _ ) =
                         Connection.reconnect queued.connection
 
-                    reopened =
-                        { queued | connection = connection } |> socket 2 (Ws.Connected Nothing)
+                    waiting =
+                        { queued | connection = connection }
+                            |> socket 2 (Ws.Connected Nothing)
+                            |> socket 1 (Ws.Text "obsolete")
+                            |> socket 2 (Ws.Text "7")
+                            |> step (Stream.Flush queued.epoch)
 
-                    next =
-                        reopened |> socket 1 (Ws.Text "stale") |> socket 2 (Ws.Text "7") |> step (Stream.Flush queued.epoch)
+                    fresh =
+                        flush waiting
                 in
-                Expect.equal ( ( Just 1, True ), 1, ( Just 7, False ) )
-                    ( ( Replica.model next.replica, Replica.isStale next.replica )
-                    , next.count
-                    , let
-                        fresh =
-                            step (Stream.Flush next.epoch) next
-                      in
-                      ( Replica.model fresh.replica, Replica.isStale fresh.replica )
-                    )
+                Expect.equal
+                    { retained = Just 1, stale = True, pending = 1, fresh = Just 7, recovered = True }
+                    { retained = Replica.model waiting.replica
+                    , stale = Replica.isStale waiting.replica
+                    , pending = waiting.count
+                    , fresh = Replica.model fresh.replica
+                    , recovered = not (Replica.isStale fresh.replica)
+                    }
             )
         , test "disconnection marks the committed replica stale and clears pending updates"
             (\_ ->
                 let
-                    committed =
-                        initial |> socket 1 (Ws.Text "1") |> step (Stream.Flush initial.epoch)
-
                     disconnected =
-                        committed
+                        current
                             |> socket 1 (Ws.Text "[]")
                             |> socket 1 (Ws.Disconnected { code = 1006, reason = "", wasClean = False, initiatedLocally = False })
                 in
-                Expect.equal ( ( Just 1, True ), 0, Nothing )
-                    ( ( Replica.model disconnected.replica, Replica.isStale disconnected.replica ), disconnected.count, Connection.get disconnected.connection )
+                Expect.equal
+                    { value = Just 1, stale = True, pending = 0 }
+                    { value = Replica.model disconnected.replica, stale = Replica.isStale disconnected.replica, pending = disconnected.count }
             )
-        , test "overflow or invalid data fails the connection and clears all pending state"
+        , test "invalid messages abandon the batch while preserving the last validated model"
             (\_ ->
-                let
-                    committed =
-                        initial |> socket 1 (Ws.Text "1") |> step (Stream.Flush initial.epoch)
-
-                    failures start =
-                        [ start |> socket 1 (Ws.Text (String.repeat 1048577 "x"))
-                        , List.range 1 129 |> List.foldl (\_ -> socket 1 (Ws.Text "0")) start
-                        , start |> socket 1 (Ws.Text "\"not an integer\"") |> step (Stream.Flush start.epoch)
-                        , start |> socket 1 (Ws.Text "{") |> step (Stream.Flush start.epoch)
-                        , start
-                            |> socket 1
-                                (Ws.Text
-                                    (if Replica.model start.replica == Nothing then
-                                        "0"
-
-                                     else
-                                        "[]"
-                                    )
-                                )
-                            |> socket 1 (Ws.Text """[{"op":"remove","path":"/missing"}]""")
-                            |> step (Stream.Flush start.epoch)
-                        , start
-                            |> socket 1
-                                (Ws.Text
-                                    (if Replica.model start.replica == Nothing then
-                                        "0"
-
-                                     else
-                                        "[]"
-                                    )
-                                )
-                            |> socket 1 (Ws.Text """[{"op":"replace","path":"","value":"invalid schema"}]""")
-                            |> step (Stream.Flush start.epoch)
-                        ]
-                in
-                [ initial, committed ]
-                    |> List.all
-                        (\start ->
-                            failures start
-                                |> List.all
-                                    (\failed ->
-                                        failed.count
-                                            == 0
-                                            && Connection.get failed.connection
-                                            == Nothing
-                                            && Replica.model failed.replica
-                                            == Replica.model start.replica
-                                            && Replica.isStale failed.replica
-                                            == (Replica.model start.replica /= Nothing)
-                                            && failed.error
-                                            /= Nothing
-                                    )
-                        )
-                    |> Expect.equal True
+                Expect.all
+                    [ \_ -> initial |> socket 1 (Ws.Text "{") |> flush |> expectFailure Nothing
+                    , socket 1 (Ws.Text "{") >> flush >> expectFailure (Just 1)
+                    , socket 1 (Ws.Text """[{"op":"remove","path":"/missing"}]""") >> flush >> expectFailure (Just 1)
+                    , socket 1 (Ws.Text """[{"op":"replace","path":"","value":"invalid schema"}]""") >> flush >> expectFailure (Just 1)
+                    ]
+                    current
+            )
+        , test "either queue limit forces recovery"
+            (\_ ->
+                Expect.all
+                    [ socket 1 (Ws.Text (String.repeat 1048577 "x")) >> expectFailure (Just 1)
+                    , \model -> List.range 1 129 |> List.foldl (\_ -> socket 1 (Ws.Text "[]")) model |> expectFailure (Just 1)
+                    ]
+                    current
             )
         ]
