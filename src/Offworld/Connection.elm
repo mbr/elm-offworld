@@ -1,10 +1,10 @@
-module Offworld.Connection exposing (Model, Msg(..), init, subscriptions, update)
+module Offworld.Connection exposing (Model, Status(..), statusToString, Msg(..), init, subscriptions, update)
 
 {-| A reconnecting snapshot and patch client with bounded message batching.
 Batches flush on animation frames or a background-tab timer. Connection changes
 mark the replica stale and clear pending messages.
 
-@docs Model, Msg, init, subscriptions, update
+@docs Model, Status, statusToString, Msg, init, subscriptions, update
 
 -}
 
@@ -26,9 +26,36 @@ type alias Model a =
     , count : Int
     , characters : Int
     , epoch : Int
-    , status : String
+    , status : Status
     , error : Maybe String
     }
+
+
+{-| The client's synchronization phase.
+-}
+type Status
+    = Connecting
+    | AwaitingSnapshot
+    | Connected
+    | Reconnecting
+
+
+{-| A default display label for a synchronization phase.
+-}
+statusToString : Status -> String
+statusToString status =
+    case status of
+        Connecting ->
+            "Connecting"
+
+        AwaitingSnapshot ->
+            "Waiting for snapshot"
+
+        Connected ->
+            "Connected"
+
+        Reconnecting ->
+            "Reconnecting"
 
 
 {-| `Socket` delivers transport events; `Flush` carries the local batch generation.
@@ -47,7 +74,7 @@ init commandPort url =
         ( connection, action ) =
             Connection.init (Connection.config url)
     in
-    ( { connection = connection, replica = Replica.empty, pending = [], count = 0, characters = 0, epoch = 0, status = "Connecting", error = Nothing }
+    ( { connection = connection, replica = Replica.empty, pending = [], count = 0, characters = 0, epoch = 0, status = Connecting, error = Nothing }
     , Connection.perform commandPort Socket action
     )
 
@@ -81,7 +108,7 @@ update commandPort decoder message model =
             else
                 case Replica.applyBatch decoder (List.reverse model.pending) model.replica of
                     Ok replica ->
-                        ( clearBatch { model | replica = replica, status = "Connected", error = Nothing }, Cmd.none )
+                        ( clearBatch { model | replica = replica, status = Connected, error = Nothing }, Cmd.none )
 
                     Err error ->
                         fail commandPort (Replica.errorToString error) model
@@ -97,7 +124,7 @@ update commandPort decoder message model =
                 ( handled, command ) =
                     case event of
                         Just (Connection.Established _) ->
-                            ( reset "Waiting for snapshot" next, Cmd.none )
+                            ( reset AwaitingSnapshot next, Cmd.none )
 
                         Just (Connection.Text body) ->
                             enqueue commandPort body next
@@ -110,7 +137,7 @@ update commandPort decoder message model =
 
                         Nothing ->
                             if Connection.get model.connection /= Nothing && Connection.get connection == Nothing then
-                                ( reset "Disconnected; reconnecting" next, Cmd.none )
+                                ( reset Reconnecting next, Cmd.none )
 
                             else
                                 ( next, Cmd.none )
@@ -144,7 +171,7 @@ clearBatch model =
 
 {-| Require a fresh snapshot while preserving the last validated value.
 -}
-reset : String -> Model a -> Model a
+reset : Status -> Model a -> Model a
 reset status model =
     clearBatch { model | replica = Replica.invalidate model.replica, status = status }
 
@@ -157,6 +184,6 @@ fail commandPort reason model =
         ( connection, action ) =
             Connection.fail reason model.connection
     in
-    ( reset "Resynchronizing" { model | connection = connection, error = Just reason }
+    ( reset Reconnecting { model | connection = connection, error = Just reason }
     , Connection.perform commandPort Socket action
     )

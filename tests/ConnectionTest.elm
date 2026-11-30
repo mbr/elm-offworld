@@ -52,12 +52,13 @@ current =
 expectFailure : Maybe Int -> Stream.Model Int -> Expect.Expectation
 expectFailure value model =
     Expect.equal
-        { value = value, stale = value /= Nothing, queue = ( [], 0, 0 ), connected = False, error = True }
+        { value = value, stale = value /= Nothing, queue = ( [], 0, 0 ), connected = False, error = True, status = Stream.Reconnecting }
         { value = Replica.model model.replica
         , stale = Replica.isStale model.replica
         , queue = ( model.pending, model.count, model.characters )
         , connected = Connection.get model.connection /= Nothing
         , error = model.error /= Nothing
+        , status = model.status
         }
 
 
@@ -79,11 +80,12 @@ tests =
                         committed |> socket 1 (Ws.Text """[{"op":"replace","path":"","value":3}]""") |> step (Stream.Flush queued.epoch)
                 in
                 Expect.equal
-                    { before = Nothing, committed = Just 2, pending = 1, after = Just 3 }
+                    { before = Nothing, committed = Just 2, pending = 1, after = Just 3, phases = ( Stream.AwaitingSnapshot, Stream.Connected ) }
                     { before = Replica.model queued.replica
                     , committed = Replica.model committed.replica
                     , pending = next.count
                     , after = Replica.model (flush next).replica
+                    , phases = ( queued.status, committed.status )
                     }
             )
         , test "reconnection clears pending data and ignores old events until a fresh snapshot arrives"
@@ -106,12 +108,13 @@ tests =
                         flush waiting
                 in
                 Expect.equal
-                    { retained = Just 1, stale = True, pending = 1, fresh = Just 7, recovered = True }
+                    { retained = Just 1, stale = True, pending = 1, fresh = Just 7, recovered = True, phases = ( Stream.AwaitingSnapshot, Stream.Connected ) }
                     { retained = Replica.model waiting.replica
                     , stale = Replica.isStale waiting.replica
                     , pending = waiting.count
                     , fresh = Replica.model fresh.replica
                     , recovered = not (Replica.isStale fresh.replica)
+                    , phases = ( waiting.status, fresh.status )
                     }
             )
         , test "disconnection marks the committed replica stale and clears pending updates"
@@ -123,8 +126,8 @@ tests =
                             |> socket 1 (Ws.Disconnected { code = 1006, reason = "", wasClean = False, initiatedLocally = False })
                 in
                 Expect.equal
-                    { value = Just 1, stale = True, pending = 0 }
-                    { value = Replica.model disconnected.replica, stale = Replica.isStale disconnected.replica, pending = disconnected.count }
+                    { value = Just 1, stale = True, pending = 0, status = Stream.Reconnecting }
+                    { value = Replica.model disconnected.replica, stale = Replica.isStale disconnected.replica, pending = disconnected.count, status = disconnected.status }
             )
         , test "invalid messages abandon the batch while preserving the last validated model"
             (\_ ->
