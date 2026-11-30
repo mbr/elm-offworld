@@ -58,8 +58,11 @@ tests =
         , test "reconnection discards queued data and ignores old socket events and timers"
             (\_ ->
                 let
+                    committed =
+                        initial |> socket 1 (Ws.Text "1") |> step (Stream.Flush initial.epoch)
+
                     queued =
-                        initial |> socket 1 (Ws.Text "1")
+                        committed |> socket 1 (Ws.Text "[]")
 
                     ( connection, _ ) =
                         Connection.reconnect queued.connection
@@ -70,10 +73,17 @@ tests =
                     next =
                         reopened |> socket 1 (Ws.Text "stale") |> socket 2 (Ws.Text "7") |> step (Stream.Flush queued.epoch)
                 in
-                Expect.equal ( Nothing, 1, Just 7 )
-                    ( Replica.model next.replica, next.count, Replica.model (step (Stream.Flush next.epoch) next).replica )
+                Expect.equal ( ( Just 1, True ), 1, ( Just 7, False ) )
+                    ( ( Replica.model next.replica, Replica.isStale next.replica )
+                    , next.count
+                    , let
+                        fresh =
+                            step (Stream.Flush next.epoch) next
+                      in
+                      ( Replica.model fresh.replica, Replica.isStale fresh.replica )
+                    )
             )
-        , test "disconnection discards the committed replica and pending updates"
+        , test "disconnection marks the committed replica stale and clears pending updates"
             (\_ ->
                 let
                     committed =
@@ -84,34 +94,63 @@ tests =
                             |> socket 1 (Ws.Text "[]")
                             |> socket 1 (Ws.Disconnected { code = 1006, reason = "", wasClean = False, initiatedLocally = False })
                 in
-                Expect.equal ( Nothing, 0, Nothing )
-                    ( Replica.model disconnected.replica, disconnected.count, Connection.get disconnected.connection )
+                Expect.equal ( ( Just 1, True ), 0, Nothing )
+                    ( ( Replica.model disconnected.replica, Replica.isStale disconnected.replica ), disconnected.count, Connection.get disconnected.connection )
             )
         , test "overflow or invalid data fails the connection and clears all pending state"
             (\_ ->
                 let
-                    oversized =
-                        initial |> socket 1 (Ws.Text (String.repeat 1048577 "x"))
+                    committed =
+                        initial |> socket 1 (Ws.Text "1") |> step (Stream.Flush initial.epoch)
 
-                    overfull =
-                        List.range 1 129 |> List.foldl (\_ -> socket 1 (Ws.Text "0")) initial
+                    failures start =
+                        [ start |> socket 1 (Ws.Text (String.repeat 1048577 "x"))
+                        , List.range 1 129 |> List.foldl (\_ -> socket 1 (Ws.Text "0")) start
+                        , start |> socket 1 (Ws.Text "\"not an integer\"") |> step (Stream.Flush start.epoch)
+                        , start |> socket 1 (Ws.Text "{") |> step (Stream.Flush start.epoch)
+                        , start
+                            |> socket 1
+                                (Ws.Text
+                                    (if Replica.model start.replica == Nothing then
+                                        "0"
 
-                    invalid =
-                        initial |> socket 1 (Ws.Text "\"not an integer\"") |> step (Stream.Flush initial.epoch)
-
-                    malformed =
-                        initial |> socket 1 (Ws.Text "{") |> step (Stream.Flush initial.epoch)
-
-                    failedPatch =
-                        initial
-                            |> socket 1 (Ws.Text "0")
+                                     else
+                                        "[]"
+                                    )
+                                )
                             |> socket 1 (Ws.Text """[{"op":"remove","path":"/missing"}]""")
-                            |> step (Stream.Flush initial.epoch)
+                            |> step (Stream.Flush start.epoch)
+                        , start
+                            |> socket 1
+                                (Ws.Text
+                                    (if Replica.model start.replica == Nothing then
+                                        "0"
+
+                                     else
+                                        "[]"
+                                    )
+                                )
+                            |> socket 1 (Ws.Text """[{"op":"replace","path":"","value":"invalid schema"}]""")
+                            |> step (Stream.Flush start.epoch)
+                        ]
                 in
-                [ oversized, overfull, invalid, malformed, failedPatch ]
+                [ initial, committed ]
                     |> List.all
-                        (\model ->
-                            model.count == 0 && Connection.get model.connection == Nothing && Replica.model model.replica == Nothing && model.error /= Nothing
+                        (\start ->
+                            failures start
+                                |> List.all
+                                    (\failed ->
+                                        failed.count
+                                            == 0
+                                            && Connection.get failed.connection
+                                            == Nothing
+                                            && Replica.model failed.replica
+                                            == Replica.model start.replica
+                                            && Replica.isStale failed.replica
+                                            == (Replica.model start.replica /= Nothing)
+                                            && failed.error
+                                            /= Nothing
+                                    )
                         )
                     |> Expect.equal True
             )

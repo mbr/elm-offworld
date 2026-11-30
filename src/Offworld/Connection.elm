@@ -2,7 +2,7 @@ module Offworld.Connection exposing (Model, Msg(..), init, subscriptions, update
 
 {-| A reconnecting snapshot and patch client with bounded message batching.
 Batches flush on animation frames or a background-tab timer. Connection changes
-clear the replica and pending messages.
+mark the replica stale and clear pending messages.
 
 @docs Model, Msg, init, subscriptions, update
 
@@ -70,7 +70,7 @@ subscriptions eventPort model =
 
 {-| Handle transport events and validate completed batches with the supplied
 decoder. Malformed messages, invalid models, and backlogs exceeding 128 messages
-or 1,048,576 characters discard the replica and trigger reconnection.
+or 1,048,576 characters mark the replica stale and trigger reconnection.
 -}
 update : Ws.CommandPort Msg -> D.Decoder a -> Msg -> Model a -> ( Model a, Cmd Msg )
 update commandPort decoder message model =
@@ -143,11 +143,11 @@ clearBatch model =
     { model | pending = [], count = 0, characters = 0, epoch = model.epoch + 1 }
 
 
-{-| Require a fresh snapshot rather than retaining a replica across stream gaps.
+{-| Require a fresh snapshot while preserving the last validated value.
 -}
 reset : String -> Model a -> Model a
 reset status model =
-    clearBatch { model | replica = Replica.empty, status = status }
+    clearBatch { model | replica = Replica.invalidate model.replica, status = status }
 
 
 {-| Close unusable streams through the connection manager's standard retry policy.

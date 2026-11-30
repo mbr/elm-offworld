@@ -34,6 +34,40 @@ tests =
                         )
                     |> Expect.equal (Ok ( Just 2, Just """{"hidden":3,"n":2}""" ))
             )
+        , test "invalidation retains the last pair until a valid fresh snapshot replaces it"
+            (\_ ->
+                Replica.applyBatch (D.field "n" D.int) [ """{"n":1,"hidden":2}""" ] Replica.empty
+                    |> Result.andThen (Replica.invalidate >> Replica.invalidate >> Replica.applyBatch (D.field "n" D.int) [])
+                    |> Result.map
+                        (\stale ->
+                            let
+                                failed =
+                                    Replica.applyBatch (D.field "n" D.int) [ """{"n":"invalid"}""" ] stale
+
+                                recovered =
+                                    Replica.applyBatch (D.field "n" D.int)
+                                        [ """{"n":4}"""
+                                        , """[{"op":"replace","path":"/n","value":5}]"""
+                                        ]
+                                        (Replica.invalidate stale)
+                                        |> Result.map
+                                            (\fresh ->
+                                                ( Replica.model fresh, Replica.raw fresh |> Maybe.map (E.encode 0), Replica.isStale fresh )
+                                            )
+                            in
+                            ( ( Replica.model stale, Replica.raw stale |> Maybe.map (E.encode 0), Replica.isStale stale )
+                            , Result.toMaybe failed == Nothing
+                            , recovered
+                            )
+                        )
+                    |> Expect.equal
+                        (Ok
+                            ( ( Just 1, Just """{"hidden":2,"n":1}""", True )
+                            , True
+                            , Ok ( Just 5, Just """{"n":5}""", False )
+                            )
+                        )
+            )
         , test "an array snapshot is distinguished from patches by message position"
             (\_ ->
                 Replica.applyBatch (D.list D.int)

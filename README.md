@@ -6,7 +6,7 @@ An Elm client for Offworld: snapshot and JSON Patch synchronization over WebSock
 
 Each connection starts with a complete JSON snapshot in a text message. Every subsequent text message contains an RFC 6902 JSON Patch array, applied in order to the current document. The snapshot can be any JSON value.
 
-The server delivers a continuous sequence of updates from the snapshot onward, closing the connection if an update would be lost. The client discards its replica on disconnection, malformed data, patch failure, or application decoding failure and reconnects for a fresh snapshot.
+The server delivers a continuous sequence of updates from the snapshot onward, closing the connection if an update would be lost. On disconnection, malformed data, patch failure, or application decoding failure, the client marks its replica stale and reconnects for a fresh snapshot.
 
 ## Applying messages
 
@@ -27,7 +27,7 @@ result =
 -- Ok (Just 2)
 ```
 
-Keep the returned replica for subsequent batches. Start again with `Offworld.empty` whenever you open a new connection.
+Keep the returned replica for subsequent batches. Call `Offworld.invalidate` on failure or reconnection to require a fresh snapshot while retaining the last validated data. `Offworld.model` and `Offworld.raw` continue returning that data; use `Offworld.isStale` to decide how to display it.
 
 ## Managed connections
 
