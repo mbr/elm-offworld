@@ -5,7 +5,6 @@ module Offworld exposing
 
 {-| Snapshot and patch replication with a typed view of the current document.
 Apply messages in order and decode the final document once per batch.
-Retain the last validated value while waiting for a fresh snapshot after a stream gap.
 
 @docs Replica, empty, applyBatch, invalidate, isStale, model, raw
 @docs Error, errorToString
