@@ -28,3 +28,52 @@ result =
 ```
 
 Keep the returned replica for subsequent batches. Call `Offworld.invalidate` on failure or reconnection to require a fresh snapshot while retaining the last validated data. `Offworld.model` and `Offworld.raw` continue returning that data; use `Offworld.isStale` to decide how to display it.
+
+## Batching
+
+Enable deferred application with `withWaitForFlush True`, then call `flush` with timestamps from a timer or animation-frame subscription. Subscribe only while `hasPending` is true:
+
+```elm
+import Browser.Events
+import Json.Decode as Decode
+import Offworld
+import Time
+
+
+type Msg
+    = Received String
+    | Flush Time.Posix
+
+
+initial : Offworld.Replica Int
+initial =
+    Offworld.empty
+        |> Offworld.withWaitForFlush True
+        |> Offworld.withMaxMessages 128
+        |> Offworld.withMaxCharacters 1048576
+
+
+updateReplica : Msg -> Offworld.Replica Int -> Result Offworld.Error (Offworld.Replica Int)
+updateReplica message replica =
+    case message of
+        Received frame ->
+            Offworld.applyBatch (Decode.field "count" Decode.int) [ frame ] replica
+
+        Flush now ->
+            Offworld.flush now (Decode.field "count" Decode.int) replica
+
+
+subscriptions : Offworld.Replica Int -> Sub Msg
+subscriptions replica =
+    if Offworld.hasPending replica then
+        Browser.Events.onAnimationFrame Flush
+
+    else
+        Sub.none
+```
+
+Store successful results from `updateReplica`; on an error, invalidate and reconnect as above. In an application's subscriptions, pass its replica to `subscriptions` and map `Msg` into the application's message type with `Sub.map`.
+
+For a fixed cadence, replace `Browser.Events.onAnimationFrame Flush` with `Time.every 100 Flush`. Neither approach requires an FPS setting. Add `Offworld.withMaxFps 30` to the builder to leave messages pending when callbacks arrive too soon.
+
+The optional message and character thresholds trigger an immediate flush when reached, keeping each incoming batch together. These flushes bypass the FPS limit. Invalidation clears the queue and resets the flush interval while preserving configuration and the last validated value.

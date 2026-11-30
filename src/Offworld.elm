@@ -1,18 +1,19 @@
 module Offworld exposing
-    ( Replica, empty, withWaitForFlush, withMaxMessages, withMaxCharacters, applyBatch, hasPending, flush, invalidate, isStale, model, raw
+    ( Replica, empty, withWaitForFlush, withMaxMessages, withMaxCharacters, withMaxFps, applyBatch, hasPending, flush, invalidate, isStale, model, raw
     , Error(..), errorToString
     )
 
 {-| Snapshot and patch replication with a typed view of the current document.
 Apply messages in order and decode the final document once per batch.
 
-@docs Replica, empty, withWaitForFlush, withMaxMessages, withMaxCharacters, applyBatch, hasPending, flush, invalidate, isStale, model, raw
+@docs Replica, empty, withWaitForFlush, withMaxMessages, withMaxCharacters, withMaxFps, applyBatch, hasPending, flush, invalidate, isStale, model, raw
 @docs Error, errorToString
 
 -}
 
 import Json.Decode as D
 import JsonPatch
+import Time exposing (Posix)
 
 
 {-| A replica with its batching configuration and pending messages.
@@ -26,6 +27,8 @@ type Replica a
         , characters : Int
         , maxMessages : Maybe Int
         , maxCharacters : Maybe Int
+        , maxFps : Maybe Int
+        , lastFlush : Maybe Int
         }
 
 
@@ -50,7 +53,7 @@ type Error
 -}
 empty : Replica a
 empty =
-    Replica { state = AwaitingSnapshot, waitForFlush = False, pending = [], count = 0, characters = 0, maxMessages = Nothing, maxCharacters = Nothing }
+    Replica { state = AwaitingSnapshot, waitForFlush = False, pending = [], count = 0, characters = 0, maxMessages = Nothing, maxCharacters = Nothing, maxFps = Nothing, lastFlush = Nothing }
 
 
 {-| Queue messages until flushed. Disabling this makes the next batch apply all
@@ -77,6 +80,15 @@ withMaxCharacters characters (Replica replica) =
     Replica { replica | maxCharacters = Just (max 1 characters) }
 
 
+{-| Limit scheduled flushes per second, clamped to at least one. Enable deferred
+batching with `withWaitForFlush True`. There is no rate limit by default.
+Threshold-triggered flushes bypass this limit.
+-}
+withMaxFps : Int -> Replica a -> Replica a
+withMaxFps fps (Replica replica) =
+    Replica { replica | maxFps = Just (max 1 fps) }
+
+
 {-| Whether messages are waiting to be applied.
 -}
 hasPending : Replica a -> Bool
@@ -93,6 +105,7 @@ invalidate (Replica replica) =
             | pending = []
             , count = 0
             , characters = 0
+            , lastFlush = Nothing
             , state =
                 case replica.state of
                     Current document value ->
@@ -146,7 +159,7 @@ raw (Replica replica) =
 
 
 {-| Accept an ordered batch of complete text messages, applying it immediately
-unless configured to wait for a flush.
+unless configured to wait for a flush. Queue thresholds can trigger an earlier flush.
 
 On failure or reconnection, invalidate the replica before accepting new messages.
 
@@ -162,16 +175,41 @@ applyBatch decoder frames (Replica replica) =
             }
     in
     if not replica.waitForFlush || reached queued.maxMessages queued.count || reached queued.maxCharacters queued.characters then
-        flush decoder (Replica queued)
+        flushPending decoder (Replica queued)
 
     else
         Ok (Replica queued)
 
 
-{-| Apply all pending messages and decode their final application model.
+{-| Apply pending messages using a timer or animation-frame timestamp. Calls
+before the configured FPS interval has elapsed leave messages pending.
 -}
-flush : D.Decoder a -> Replica a -> Result Error (Replica a)
-flush decoder (Replica replica) =
+flush : Posix -> D.Decoder a -> Replica a -> Result Error (Replica a)
+flush time decoder ((Replica replica) as original) =
+    let
+        now =
+            Time.posixToMillis time
+
+        ready =
+            case ( replica.lastFlush, replica.maxFps ) of
+                ( Just previous, Just fps ) ->
+                    now < previous || toFloat (now - previous) >= 1000 / toFloat fps
+
+                _ ->
+                    True
+    in
+    if hasPending original && ready then
+        flushPending decoder original
+            |> Result.map (\(Replica flushed) -> Replica { flushed | lastFlush = Just now })
+
+    else
+        Ok original
+
+
+{-| Commit the pending batch regardless of scheduling limits.
+-}
+flushPending : D.Decoder a -> Replica a -> Result Error (Replica a)
+flushPending decoder (Replica replica) =
     applyFrames decoder (List.reverse replica.pending) replica.state
         |> Result.map (\state -> Replica { replica | state = state, pending = [], count = 0, characters = 0 })
 

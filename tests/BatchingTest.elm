@@ -7,6 +7,7 @@ import Expect
 import Json.Decode as D
 import Offworld as Replica
 import Test exposing (Test, describe, test)
+import Time
 
 
 {-| Exercise queues through the public replica API.
@@ -22,7 +23,7 @@ tests =
                     |> Result.andThen (Replica.applyBatch D.int [ """[{"op":"replace","path":"","value":3}]""" ])
                     |> Result.andThen
                         (\queued ->
-                            Replica.flush D.int queued
+                            Replica.flush (Time.millisToPosix 0) D.int queued
                                 |> Result.map
                                     (\flushed ->
                                         ( ( Replica.model queued, Replica.hasPending queued )
@@ -72,7 +73,7 @@ tests =
                     |> Result.andThen (Replica.applyBatch D.int [ "7" ])
                     |> Result.andThen
                         (\queued ->
-                            Replica.flush D.int queued
+                            Replica.flush (Time.millisToPosix 0) D.int queued
                                 |> Result.map
                                     (\flushed ->
                                         ( ( Replica.model queued, Replica.isStale queued )
