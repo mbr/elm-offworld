@@ -1,40 +1,48 @@
 # elm-offworld
 
-An Elm client for Offworld: snapshot and JSON Patch synchronization over WebSocket.
+`elm-offworld` keeps a typed Elm model in sync with a JSON document on the server. After the initial snapshot, the server sends only changes. The application uses a single decoder for the complete document.
 
-## Protocol
+## The Offworld protocol
 
-Each connection starts with a complete JSON snapshot in a text message. Every subsequent text message contains an RFC 6902 JSON Patch array, applied in order to the current document. The snapshot can be any JSON value.
+Each WebSocket connection starts with a complete JSON snapshot in a text message. Every subsequent text message contains a [JSON Patch](https://www.rfc-editor.org/rfc/rfc6902). The client applies these patches in order.
 
-The server delivers a continuous sequence of updates from the snapshot onward, closing the connection if an update would be lost. On disconnection, malformed data, patch failure, or application decoding failure, the client marks its replica stale and reconnects for a fresh snapshot.
+If the server cannot deliver an update, it closes the connection. Reconnection starts with a fresh snapshot.
 
 ## Applying messages
 
-`Offworld` retains raw JSON alongside its typed interpretation, preserving fields your decoder ignores. It applies all patches in a batch before decoding the final application model.
+In this example, a snapshot of a departure board is followed by a platform change. `Offworld.applyBatch` applies the change before decoding the updated board once.
 
 ```elm
 import Json.Decode as Decode
 import Offworld
 
+
+platforms =
+    Decode.dict (Decode.field "platform" Decode.string)
+
+
 result =
-    Offworld.applyBatch (Decode.field "count" Decode.int)
-        [ """{"count":1}"""
-        , """[{"op":"replace","path":"/count","value":2}]"""
+    Offworld.applyBatch platforms
+        [ """{"ICE42":{"platform":"3"},"RE7":{"platform":"1"}}"""
+        , """[{"op":"replace","path":"/ICE42/platform","value":"5"}]"""
         ]
         Offworld.empty
         |> Result.map Offworld.model
 
--- Ok (Just 2)
+-- Ok (Just (Dict.fromList [ ( "ICE42", "5" ), ( "RE7", "1" ) ]))
 ```
 
-Keep the returned replica for subsequent batches. Call `Offworld.invalidate` on failure or reconnection to require a fresh snapshot while retaining the last validated data. `Offworld.model` and `Offworld.raw` continue returning that data; use `Offworld.isStale` to decide how to display it.
+Keep the returned replica for the next batch. It retains the full JSON document, including fields your decoder ignores.
+
+On disconnection or error, call `Offworld.invalidate` and reconnect. `Offworld.model` keeps the last valid value available; `Offworld.isStale` tells you when it's out of date.
 
 ## Batching
 
-Enable deferred application with `withWaitForFlush True`, then call `flush` with timestamps from a timer or animation-frame subscription. Subscribe only while `hasPending` is true:
+To process multiple updates per animation frame, enable deferred flushing and subscribe to animation frames only while messages are pending:
 
 ```elm
 import Browser.Events
+import Dict exposing (Dict)
 import Json.Decode as Decode
 import Offworld
 import Time
@@ -45,25 +53,30 @@ type Msg
     | Flush Time.Posix
 
 
-initial : Offworld.Replica Int
+type alias Board =
+    Offworld.Replica (Dict String String)
+
+
+platforms =
+    Decode.dict (Decode.field "platform" Decode.string)
+
+
+initial : Board
 initial =
-    Offworld.empty
-        |> Offworld.withWaitForFlush True
-        |> Offworld.withMaxMessages 128
-        |> Offworld.withMaxCharacters 1048576
+    Offworld.empty |> Offworld.withWaitForFlush True
 
 
-updateReplica : Msg -> Offworld.Replica Int -> Result Offworld.Error (Offworld.Replica Int)
+updateReplica : Msg -> Board -> Result Offworld.Error Board
 updateReplica message replica =
     case message of
         Received frame ->
-            Offworld.applyBatch (Decode.field "count" Decode.int) [ frame ] replica
+            Offworld.applyBatch platforms [ frame ] replica
 
         Flush now ->
-            Offworld.flush now (Decode.field "count" Decode.int) replica
+            Offworld.flush now platforms replica
 
 
-subscriptions : Offworld.Replica Int -> Sub Msg
+subscriptions : Board -> Sub Msg
 subscriptions replica =
     if Offworld.hasPending replica then
         Browser.Events.onAnimationFrame Flush
@@ -72,8 +85,4 @@ subscriptions replica =
         Sub.none
 ```
 
-Store successful results from `updateReplica`; on an error, invalidate and reconnect as above. In an application's subscriptions, pass its replica to `subscriptions` and map `Msg` into the application's message type with `Sub.map`.
-
-For a fixed cadence, replace `Browser.Events.onAnimationFrame Flush` with `Time.every 100 Flush`. Neither approach requires an FPS setting. Add `Offworld.withMaxFps 30` to the builder to leave messages pending when callbacks arrive too soon.
-
-The optional message and character thresholds trigger an immediate flush when reached, keeping each incoming batch together. These flushes bypass the FPS limit. Invalidation clears the queue and resets the flush interval while preserving configuration and the last validated value.
+For a fixed interval, use `Time.every 100 Flush` instead of `Browser.Events.onAnimationFrame Flush`. Both work without `withMaxFps`.
