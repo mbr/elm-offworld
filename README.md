@@ -38,7 +38,9 @@ On disconnection or error, call `Offworld.invalidate` and reconnect. `Offworld.m
 
 ## Batching
 
-To process multiple updates per animation frame, enable deferred flushing and subscribe to animation frames only while messages are pending:
+By default, `applyBatch` updates the replica immediately. With `withWaitForFlush True`, it queues incoming messages instead. A call to `flush` applies all pending messages in order and decodes the resulting document once.
+
+This example subscribes to animation frames only while messages are pending:
 
 ```elm
 import Browser.Events
