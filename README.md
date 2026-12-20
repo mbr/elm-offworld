@@ -40,7 +40,7 @@ On disconnection or error, call `Offworld.invalidate` and reconnect. `Offworld.m
 
 By default, `applyBatch` updates the replica immediately. With `withWaitForFlush True`, it queues incoming messages instead. A call to `flush` applies all pending messages in order and decodes the resulting document once.
 
-This example subscribes to animation frames only while messages are pending:
+Subscribe to animation frames only while messages are pending. If the browser pauses animation frames in a background tab, `withMaxMessages 128` flushes the queue as soon as it reaches 128 messages.
 
 ```elm
 import Browser.Events
@@ -65,7 +65,9 @@ platforms =
 
 initial : Board
 initial =
-    Offworld.empty |> Offworld.withWaitForFlush True
+    Offworld.empty
+        |> Offworld.withWaitForFlush True
+        |> Offworld.withMaxMessages 128
 
 
 updateReplica : Msg -> Board -> Result Offworld.Error Board
