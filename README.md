@@ -1,12 +1,14 @@
 # elm-offworld
 
-`elm-offworld` keeps a typed Elm model in sync with a JSON document on the server. After the initial snapshot, the server sends only changes. The application uses a single decoder for the complete document.
+`elm-offworld` keeps a typed Elm model in sync with a JSON document on the server. The application uses a single decoder for the complete document.
 
 ## The Offworld protocol
 
 Each WebSocket connection starts with a complete JSON snapshot in a text message. Every subsequent text message contains a [JSON Patch](https://www.rfc-editor.org/rfc/rfc6902). The client applies these patches in order.
 
 If the server cannot deliver an update, it closes the connection. Reconnection starts with a fresh snapshot.
+
+See [Prior art and related projects](https://github.com/mbr/elm-offworld/blob/main/PRIOR_ART.md) for a comparison with Meteor, LiveState, and other synchronization protocols.
 
 ## Applying messages
 
