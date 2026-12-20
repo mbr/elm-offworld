@@ -259,9 +259,13 @@ applyFrames decoder frames state =
 -}
 applyPatches : List String -> D.Value -> Result Error D.Value
 applyPatches frames document =
-    frames
-        |> List.foldr (\frame rest -> Result.map2 (::) (D.decodeString JsonPatch.decoder frame |> Result.mapError InvalidJson) rest) (Ok [])
-        |> Result.andThen (\patches -> JsonPatch.applyBatch patches document |> Result.mapError InvalidPatch)
+    if List.isEmpty frames then
+        Ok document
+
+    else
+        frames
+            |> List.foldr (\frame rest -> Result.map2 (::) (D.decodeString JsonPatch.decoder frame |> Result.mapError InvalidJson) rest) (Ok [])
+            |> Result.andThen (\patches -> JsonPatch.applyBatch patches document |> Result.mapError InvalidPatch)
 
 
 {-| Describe a synchronization failure for display or logging.

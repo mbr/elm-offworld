@@ -3,9 +3,9 @@ module OffworldTest exposing (tests)
 {-| Snapshot and patch integration with raw and typed replica state.
 -}
 
+import Dict
 import Expect
 import Json.Decode as D
-import Json.Encode as E
 import Offworld as Replica
 import Test exposing (Test, describe, test)
 
@@ -15,7 +15,13 @@ import Test exposing (Test, describe, test)
 tests : Test
 tests =
     describe "Replication"
-        [ test "batches decode only their final model and retain unknown fields when stale"
+        [ test "a standalone snapshot preserves literal object keys"
+            (\_ ->
+                Replica.applyBatch (D.dict D.int) [ """{"__proto__":7,"hasOwnProperty":0}""" ] Replica.empty
+                    |> Result.map Replica.model
+                    |> Expect.equal (Ok (Just (Dict.fromList [ ( "__proto__", 7 ), ( "hasOwnProperty", 0 ) ])))
+            )
+        , test "batches decode only their final model and retain unknown fields when stale"
             (\_ ->
                 Replica.applyBatch (D.field "n" D.int)
                     [ """{"n":"pending","hidden":1}"""
@@ -32,12 +38,12 @@ tests =
                         (Replica.invalidate
                             >> (\replica ->
                                     { model = Replica.model replica
-                                    , raw = Replica.raw replica |> Maybe.map (E.encode 0)
+                                    , raw = Replica.raw replica |> Maybe.map (D.decodeValue (D.dict D.int))
                                     , stale = Replica.isStale replica
                                     }
                                )
                         )
-                    |> Expect.equal (Ok { model = Just 3, raw = Just """{"hidden":4,"n":3}""", stale = True })
+                    |> Expect.equal (Ok { model = Just 3, raw = Just (Ok (Dict.fromList [ ( "n", 3 ), ( "hidden", 4 ) ])), stale = True })
             )
         , test "a stale replica becomes current from a fresh snapshot and its patches"
             (\_ ->
