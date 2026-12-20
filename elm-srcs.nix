@@ -26,8 +26,8 @@
   };
 
   "mbr/elm-jsonpatch" = {
-    sha256 = "1yrqa18dc80wmz3x2dv1gdd7sgri5v57ibc7cb4sa4zv86dpfx9x";
-    version = "2.0.0";
+    sha256 = "160lg9aigql9z1f1y6561n9f45blj6725i979bjk20akm3ylfmf2";
+    version = "2.0.1";
   };
 
   "elm-community/list-extra" = {

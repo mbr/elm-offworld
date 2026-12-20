@@ -15,11 +15,26 @@ import Test exposing (Test, describe, test)
 tests : Test
 tests =
     describe "Replication"
-        [ test "a standalone snapshot preserves literal object keys"
+        [ test "literal object keys survive both separate and batched updates"
             (\_ ->
-                Replica.applyBatch (D.dict D.int) [ """{"__proto__":7,"hasOwnProperty":0}""" ] Replica.empty
-                    |> Result.map Replica.model
-                    |> Expect.equal (Ok (Just (Dict.fromList [ ( "__proto__", 7 ), ( "hasOwnProperty", 0 ) ])))
+                let
+                    snapshot =
+                        """{"__proto__":7,"hasOwnProperty":0}"""
+
+                    update =
+                        """[{"op":"replace","path":"/__proto__","value":8}]"""
+
+                    apply =
+                        Replica.applyBatch (D.dict D.int)
+
+                    expected =
+                        Ok (Just (Dict.fromList [ ( "__proto__", 8 ), ( "hasOwnProperty", 0 ) ]))
+                in
+                [ apply [ snapshot ] Replica.empty |> Result.andThen (apply [ update ])
+                , apply [ snapshot, update ] Replica.empty
+                ]
+                    |> List.map (Result.map Replica.model)
+                    |> Expect.equal [ expected, expected ]
             )
         , test "batches decode only their final model and retain unknown fields when stale"
             (\_ ->
